@@ -1054,18 +1054,18 @@ function buildArSchedule(arParties){
   const push=(o,p,d,a)=>{ (o[p]=o[p]||[]).push({d,a}); };
   const first=finMonths[0];
   for(const r of (first.arOpening||[])) if(r.amount>0) push(ships,r.name,first.month+'-01',r.amount); else if(r.amount<0) push(pays,r.name,first.month+'-01',-r.amount);
-  for(const m of finMonths){ for(const x of (m.arShip||[])) push(ships,x.p,x.d,x.a); for(const x of (m.arPay||[])) push(pays,x.p,x.d,x.a); }
+  for(const m of finMonths){ for(const x of (m.arShip||[])) { ships[x.p]=ships[x.p]||[]; ships[x.p].push({d:x.d,a:x.a,doc:x.doc||'',type:x.type||''}); } for(const x of (m.arPay||[])) push(pays,x.p,x.d,x.a); }
   const today=dayKZ(); const out=[];
   const names=new Set([...Object.keys(ships),...Object.keys(pays),...arParties.map(r=>r.name)]);
   for(const name of names){
-    const sh=(ships[name]||[]).slice().sort((a,b)=>a.d<b.d?-1:1).map(x=>({date:x.d,amount:x.a,paid:0}));
+    const sh=(ships[name]||[]).slice().sort((a,b)=>a.d<b.d?-1:1).map(x=>({date:x.d,amount:x.a,paid:0,doc:x.doc||'',type:x.type||''}));
     let credit=0; // переплата/аванс покупателя
     const py=(pays[name]||[]).slice().sort((a,b)=>a.d<b.d?-1:1);
     let i=0;
     for(const p of py){ let rest=p.a; while(rest>0.005){ while(i<sh.length && sh[i].amount-sh[i].paid<=0.005) i++; if(i>=sh.length){ credit+=rest; rest=0; break; } const open=sh[i].amount-sh[i].paid; const take=Math.min(open,rest); sh[i].paid+=take; rest-=take; } }
     // отрицательные отгрузки (сторно) просто уменьшают список
     const {days,src}=deferFor(name);
-    const open=sh.filter(x=>x.amount-x.paid>0.5).map(x=>{ const due=addDays(x.date,days); return {date:x.date,amount:x.amount,paid:x.paid,open:Math.round((x.amount-x.paid)*100)/100,due,late:diffDays(due,today)}; });
+    const open=sh.filter(x=>x.amount-x.paid>0.5).map(x=>{ const due=addDays(x.date,days); return {date:x.date,amount:x.amount,paid:x.paid,open:Math.round((x.amount-x.paid)*100)/100,due,late:diffDays(due,today),doc:x.doc,type:x.type}; });
     const total=open.reduce((a,x)=>a+x.open,0)-credit;
     const snap=(arParties.find(r=>r.name===name)||{}).amount||0;
     if(Math.abs(total)<1 && Math.abs(snap)<1) continue;
@@ -1086,7 +1086,7 @@ function arTable(S, totalAr){
       <div class="hint" style="font-size:11px;margin-top:1px">отсрочка ${p.defer} дн. · ${esc(p.deferSrc)}</div>
       <div style="height:5px;border-radius:3px;background:var(--panel2);margin-top:4px"><div style="height:5px;border-radius:3px;background:var(--warn);width:${Math.abs(p.snap||p.total)/maxT*100}%"></div></div>
       ${shown.map(x=>`<div style="padding:5px 0 4px;border-bottom:1px dashed var(--line2);font-size:11.5px">
-        <div class="row" style="justify-content:space-between;gap:8px;flex-wrap:nowrap"><span style="white-space:nowrap">Отгрузка ${dRu(x.date)}</span><b class="num" style="white-space:nowrap">${fmt(x.open)} ₸</b></div>
+        <div class="row" style="justify-content:space-between;gap:8px;flex-wrap:nowrap"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(x.type||'')}">${x.doc?`${/Реализац/i.test(x.type||'')?'Накл.':(/Операц/i.test(x.type||'')?'Опер.':'Док.')} №${esc(x.doc)} от ${dRu(x.date)}`:`Отгрузка ${dRu(x.date)}`}</span><b class="num" style="white-space:nowrap">${fmt(x.open)} ₸</b></div>
         <div class="row" style="justify-content:space-between;gap:8px;flex-wrap:nowrap;margin-top:1px"><span class="hint" style="white-space:nowrap">срок ${dRu(x.due)} · ${st(x)}</span>${x.paid>0.5?`<span class="hint num" style="white-space:nowrap">оплачено ${fmt(x.paid)} из ${fmt(x.amount)}</span>`:''}</div>
       </div>`).join('')}
       ${more>0?`<div class="hint" style="font-size:11px;padding:3px 0">… ещё ${more} отгрузок</div>`:''}
