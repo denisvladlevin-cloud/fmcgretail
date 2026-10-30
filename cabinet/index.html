@@ -391,6 +391,11 @@ details.help p{font-size:12.5px;color:var(--ink2);margin:6px 0;max-width:70ch}
     <div class="card">
       <div class="tiles" id="dashTiles" style="grid-template-columns:repeat(4,1fr)"></div>
     </div>
+    <div class="card" id="rpCard" style="margin-top:14px" hidden>
+      <div class="row" style="justify-content:space-between;align-items:baseline"><h2>Нераспределённая прибыль и дивиденды</h2><span class="hint" id="rpWhen"></span></div>
+      <div class="tiles" id="rpTiles" style="grid-template-columns:repeat(4,1fr);margin-top:6px"></div>
+      <p class="hint" id="rpNote" style="margin:8px 0 0"></p>
+    </div>
     <div class="grid g3" style="margin-top:14px;align-items:start" id="dashTables"></div>
     <div class="card" id="arScheduleCard" style="margin-top:14px" hidden>
       <div class="row" style="justify-content:space-between;align-items:baseline"><h2>Ожидаемые поступления от покупателей по неделям</h2><span class="hint" id="arSchedHint"></span></div>
@@ -502,6 +507,7 @@ details.help p{font-size:12.5px;color:var(--ink2);margin:6px 0;max-width:70ch}
     <h2>Значения по умолчанию для нового расчёта</h2>
     <div class="grid g4">
       <label class="f"><span class="l">НДС реализации в РК, %</span><input id="dVatOut" class="numin" inputmode="decimal"></label>
+      <label class="f"><span class="l">КПН, % (для расчёта дивидендов)</span><input id="dKpn" class="numin" inputmode="decimal"></label>
       <label class="f"><span class="l">НДС импорта, %</span><input id="dVatIn" class="numin" inputmode="decimal"></label>
       <label class="f"><span class="l">Пошлина по умолч. (3-и страны), %</span><input id="dDuty" class="numin" inputmode="decimal"></label>
       <label class="f"><span class="l">Ставка, % в день</span><input id="dRate" class="numin" inputmode="decimal"></label>
@@ -562,7 +568,7 @@ const CNAME = Object.fromEntries(COUNTRIES);
 const DEFAULT_SETTINGS = {
   rates:{USD:520, RUB:6.4, CNY:72, EUR:600, KZT:1},
   vatOut:16, vatIn:16, duty:10, rateDay:0.11, debtShare:100, prepay:30, balanceMode:'ready', balanceDay:30, prod:30, transit:30, customs:10, defer:30,
-  vatRefund:90, markup:20, overhead:2, loss:1, customsFee:25000, broker:60000,
+  vatRefund:90, markup:20, overhead:2, loss:1, customsFee:25000, broker:60000, kpn:20,
   customers:'Magnum Cash & Carry (MultiShelf Supply), Toi Mart, Корзинка (Узбекистан), Анвар, Amanat, Dina Market, Galmart, Small, METRO, Fix Price, Makro, Havas, Садыхан аптечная сеть, Рауза аптечная сеть, Еврофарма, Ригла, Апрель, Цветная, Зерде, Глобус (Кыргызстан)'
 };
 const SEED_CONTRACTS = [
@@ -1148,14 +1154,9 @@ function initRange(){
   const opts = finMonths.map(m=>`<option value="${m.month}">${mLabel(m.month)}</option>`).join('');
   const keepF=$('mFrom').value, keepT=$('mTo').value;
   $('mFrom').innerHTML=opts; $('mTo').innerHTML=opts;
-  // по умолчанию — последние 6 закрытых месяцев (текущий незакрытый не берём)
-  const curYM0 = new Date(Date.now()+5*3600e3).toISOString().slice(0,7);
-  const closed = finMonths.filter(m=>m.month<curYM0);
-  const defTo = closed.length? closed[closed.length-1].month : finMonths[finMonths.length-1].month;
-  const toIdx = finMonths.findIndex(m=>m.month===defTo);
-  const defFrom = finMonths[Math.max(0,toIdx-5)].month;
-  $('mFrom').value = finMonths.some(m=>m.month===keepF)? keepF : defFrom;
-  $('mTo').value = finMonths.some(m=>m.month===keepT)? keepT : defTo;
+  // по умолчанию — вся история: с первого месяца по последний (включая текущий, он помечается как незакрытый)
+  $('mFrom').value = finMonths.some(m=>m.month===keepF)? keepF : finMonths[0].month;
+  $('mTo').value = finMonths.some(m=>m.month===keepT)? keepT : finMonths[finMonths.length-1].month;
   if(!mRangeInit){ ['mFrom','mTo','mGroup'].forEach(id=>$(id).addEventListener('change',renderMonths)); mRangeInit=true; }
 }
 function barRows(el, items, accent, unit='₸', totalLabel='Итого'){
@@ -1289,25 +1290,58 @@ function renderMonths(){
     + (!hasFD? 'Для расчёта ставки по дням нажмите «Обновить из 1С» — история пересчитается автоматически. ' : '')
     + (totalInt-matchedInt>1? 'Часть %% ('+fmt(totalInt-matchedInt)+' ₸) 1С не привязала к кредитору — она учтена только в строке «Итого».':'');
 
-  // --- операционный цикл: за выбранный период (по умолчанию 6 закрытых месяцев) ---
+  // --- операционный цикл: всегда за последние 6 закрытых месяцев (не зависит от выбранного периода аналитики) ---
+  const closedAll = finMonths.filter(m=>m.month<curYM);
+  const cyc = (closedAll.length? closedAll : finMonths).slice(-6);
+  const cdays = cyc.reduce((a,m)=>a+(m.month===curYM? todayKZ.getUTCDate() : daysInMonth(m.month)),0);
   // средний остаток = (входящий + остатки на конец каждого месяца) / (N+1); входящий — конец месяца перед периодом
-  const openIdx = finMonths.findIndex(m=>m.month===range[0].month)-1;
+  const openIdx = finMonths.findIndex(m=>m.month===cyc[0].month)-1;
   const openM = openIdx>=0? finMonths[openIdx] : null;
-  const avgB = k => { const pts = range.map(m=>(m.endBalances||{})[k]||0); if(openM) pts.unshift((openM.endBalances||{})[k]||0); return pts.reduce((a,v)=>a+v,0)/pts.length; };
-  const sumM = k => range.reduce((a,m)=>a+(m[k]||0),0);
-  const revSum = rows.reduce((a,r)=>a+r.revenue,0), cogsSum=rows.reduce((a,r)=>a+r.cogs,0), purchSum=rows.reduce((a,r)=>a+r.purchases,0);
+  const avgB = k => { const pts = cyc.map(m=>(m.endBalances||{})[k]||0); if(openM) pts.unshift((openM.endBalances||{})[k]||0); return pts.reduce((a,v)=>a+v,0)/pts.length; };
+  const sumM = k => cyc.reduce((a,m)=>a+(m[k]||0),0);
+  const revSum = sumMp('revenue'), cogsSum=sumMp('cogs'), purchSum=sumM('purchases');
+  function sumMp(k){ return cyc.reduce((a,m)=>a+((m.pnl||{})[k]||0),0); }
   const advPaidSum = sumM('advPaid'), advOffSum = sumM('advOffset');
-  const dso = revSum>0? avgB('ar')/revSum*days : null;            // ср. 1210 ÷ выручка
-  const dio = cogsSum>0? avgB('inventory')/cogsSum*days : null;   // ср. 13xx ÷ себестоимость
-  const dpo = purchSum>0? avgB('ap')/purchSum*days : null;        // ср. 3310 ÷ кредит 3310 (весь закуп и услуги)
+  const dso = revSum>0? avgB('ar')/revSum*cdays : null;            // ср. 1210 ÷ выручка
+  const dio = cogsSum>0? avgB('inventory')/cogsSum*cdays : null;   // ср. 13xx ÷ себестоимость
+  const dpo = purchSum>0? avgB('ap')/purchSum*cdays : null;        // ср. 3310 ÷ кредит 3310 (весь закуп и услуги)
   // авансы: ср. 1710 ÷ выданные авансы (Дт 1710 с денег); если оборота выдачи нет — по зачёту (Дт 3310 Кт 1710); иначе — по всему закупу
   const advBase = advPaidSum>0? advPaidSum : (advOffSum>0? advOffSum : purchSum);
   const advBaseName = advPaidSum>0? 'выданные авансы' : (advOffSum>0? 'зачтённые авансы' : 'весь закуп (данные авансов ещё не пересчитаны — нажмите «Обновить из 1С»)');
-  const dAdv = advBase>0? avgB('advOut')/advBase*days : null;
+  const dAdv = advBase>0? avgB('advOut')/advBase*cdays : null;
   const ccc = (dso??0)+(dio??0)+(dAdv??0)-(dpo??0);
   const ct=(t,v,hint,cls)=>`<div class="tile ${cls||''}"><div class="k">${t}</div><div class="v small">${v==null?'—':Math.round(v)+' дн.'}</div><div class="hint">${hint}</div></div>`;
   $('cycleTiles').innerHTML = ct('Дебиторка (DSO)',dso,'клиенты платят через')+ct('Товар (DIO)',dio,'товар лежит')+ct('Авансы выданные',dAdv,'деньги у поставщиков')+ct('Кредиторка (DPO)',dpo,'мы платим через','good')+ct('Кассовый цикл',ccc,'деньги заморожены на', ccc>60?'warn':'');
-  $('cycleNote').textContent = `Период: ${mLabel(range[0].month)} – ${mLabel(range[range.length-1].month)} (${range.length} мес., ${days} дн.)${openM?'':' · без входящего остатка'}. Кассовый цикл = DSO + DIO + авансы − DPO = ${dso!=null?Math.round(dso):'—'} + ${dio!=null?Math.round(dio):'—'} + ${dAdv!=null?Math.round(dAdv):'—'} − ${dpo!=null?Math.round(dpo):'—'} ≈ ${Math.round(ccc)} дн.: столько в среднем проходит от оплаты поставщику до получения денег от клиента. Формулы: DSO = ср. долг покупателей ÷ выручка × дни; DIO = ср. запасы ÷ себестоимость × дни; авансы = ср. авансы поставщикам (1710) ÷ ${advBaseName} × дни (${fmt(advBase)} ₸ за период); DPO = ср. долг поставщикам ÷ закуп по кредиту 3310 × дни. На каждый день цикла нужна оборотка ≈ ${fmt((cogsSum+0)/days)} ₸/день себестоимости.`;
+  $('cycleNote').textContent = `Период: последние ${cyc.length} закрытых мес. — ${mLabel(cyc[0].month)} – ${mLabel(cyc[cyc.length-1].month)} (${cdays} дн.)${openM?'':' · без входящего остатка'}; не зависит от выбранного выше периода. Кассовый цикл = DSO + DIO + авансы − DPO = ${dso!=null?Math.round(dso):'—'} + ${dio!=null?Math.round(dio):'—'} + ${dAdv!=null?Math.round(dAdv):'—'} − ${dpo!=null?Math.round(dpo):'—'} ≈ ${Math.round(ccc)} дн.: столько в среднем проходит от оплаты поставщику до получения денег от клиента. Формулы: DSO = ср. долг покупателей ÷ выручка × дни; DIO = ср. запасы ÷ себестоимость × дни; авансы = ср. авансы поставщикам (1710) ÷ ${advBaseName} × дни (${fmt(advBase)} ₸ за период); DPO = ср. долг поставщикам ÷ закуп по кредиту 3310 × дни. На каждый день цикла нужна оборотка ≈ ${fmt((cogsSum+0)/cdays)} ₸/день себестоимости.`;
+  renderRetained();
+}
+
+/* ===== нераспределённая прибыль и предел дивидендов ===== */
+function renderRetained(){
+  const card=$('rpCard'); if(!finMonths.length){ card.hidden=true; return; }
+  card.hidden=false;
+  const curYM = new Date(Date.now()+5*3600e3).toISOString().slice(0,7);
+  const P = m => m.pnl||{};
+  const profitBT = finMonths.reduce((a,m)=>a+(P(m).profitBeforeTax||0),0);   // прибыль до КПН нарастающим (проценты уже вычтены в части, которая проведена)
+  const kpnPosted = finMonths.reduce((a,m)=>a+(P(m).kpn||0),0);              // КПН, уже начисленный в 1С (7710)
+  const cur = finMonths.find(m=>m.month===curYM) || null;
+  const closed = finMonths.filter(m=>m.month<curYM && (P(m).revenue||0)>0).slice(-3);
+  const avgInt = closed.length? closed.reduce((a,m)=>a+(P(m).interest||0),0)/closed.length : 0;
+  const postedInt = cur? (P(cur).interest||0) : 0;
+  const intGap = cur? Math.max(0, avgInt - postedInt) : 0;                    // прогноз недоначисленных % за текущий месяц
+  const adjProfit = profitBT - intGap;
+  const rate = n(settings.kpn ?? 20)/100;
+  const kpnTotal = Math.max(kpnPosted, Math.max(0, adjProfit)*rate);
+  const kpnAdd = kpnTotal - kpnPosted;
+  const net = adjProfit - kpnTotal;
+  const tile=(k,v,hint,cls)=>`<div class="tile ${cls||''}"><div class="k">${k}</div><div class="v small ${Math.abs(v)<1?'zero':''}">${fmt(v)} ₸</div><div class="hint">${hint}</div></div>`;
+  $('rpWhen').textContent = `с ${mLabel(finMonths[0].month)} по ${mLabel(finMonths[finMonths.length-1].month)}${cur?' (текущий месяц не закрыт)':''}`;
+  $('rpTiles').innerHTML =
+    tile('Прибыль до КПН (накопленно)', profitBT, 'сумма по месяцам из 1С') +
+    tile('− проценты, не проведённые за '+(cur? mLabel(cur.month) : 'текущий мес.'), -intGap, cur? `прогноз ${fmt(avgInt)} − проведено ${fmt(postedInt)}` : 'текущего месяца в данных нет') +
+    tile('− КПН '+Math.round(rate*100)+'% (прогноз)', -kpnTotal, kpnPosted>0? `в т.ч. уже начислено ${fmt(kpnPosted)}, доначислить ${fmt(kpnAdd)}` : 'в 1С ещё не начислен') +
+    tile('Предел к выплате дивидендов', net, 'прибыль после КПН', net>0?'good':'bad');
+  $('rpNote').textContent = `Расчёт: прибыль до КПН по всем месяцам истории (${mLabel(finMonths[0].month)} – ${mLabel(finMonths[finMonths.length-1].month)}) − недоначисленные проценты текущего месяца (среднее за последние ${closed.length} закрытых мес. минус уже проведённое) − КПН по ставке ${Math.round(rate*100)}% (ставка меняется в «Настройках»). Не учитывает: нераспределённую прибыль до ${mLabel(finMonths[0].month)}, уже выплаченные дивиденды, прочие непроведённые расходы текущего месяца и ИПН 10% у источника при выплате дивидендов физлицам.`;
 }
 
 /* ===== курсы НБРК в шапке ===== */
@@ -1555,7 +1589,7 @@ $('authLocal').onclick=()=>{ hideLogin(); setStatus('warn','локально'); 
 $('btnWipe').onclick=()=>{ if(confirm('Очистить локальную копию журнала в этом браузере? (Облачная база не затрагивается)')){ localStorage.removeItem(LS_J); journal=[]; loadCloud(true).then(()=>renderJournal()); renderJournal(); toast('Локальная копия очищена'); } };
 
 /* ============ settings ============ */
-const SMAP={dVatOut:'vatOut',dVatIn:'vatIn',dDuty:'duty',dRate:'rateDay',dDebt:'debtShare',dPrepay:'prepay',dProd:'prod',dTransit:'transit',dCustoms:'customs',dDefer:'defer',dVatRefund:'vatRefund',dMarkup:'markup',dOverhead:'overhead',dLoss:'loss',dCustomsFee:'customsFee',dBroker:'broker'};
+const SMAP={dKpn:'kpn',dVatOut:'vatOut',dVatIn:'vatIn',dDuty:'duty',dRate:'rateDay',dDebt:'debtShare',dPrepay:'prepay',dProd:'prod',dTransit:'transit',dCustoms:'customs',dDefer:'defer',dVatRefund:'vatRefund',dMarkup:'markup',dOverhead:'overhead',dLoss:'loss',dCustomsFee:'customsFee',dBroker:'broker'};
 function fillSettings(){
   const s=settings; $('rUSD').value=s.rates.USD; $('rRUB').value=s.rates.RUB; $('rCNY').value=s.rates.CNY; $('rEUR').value=s.rates.EUR;
   for(const [id,k] of Object.entries(SMAP)){ $(id).value=s[k]; markZero($(id)); }
