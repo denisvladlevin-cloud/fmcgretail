@@ -393,7 +393,8 @@ details.help p{font-size:12.5px;color:var(--ink2);margin:6px 0;max-width:70ch}
     </div>
     <div class="card" id="rpCard" style="margin-top:14px" hidden>
       <div class="row" style="justify-content:space-between;align-items:baseline"><h2>Нераспределённая прибыль и дивиденды</h2><span class="hint" id="rpWhen"></span></div>
-      <div class="tiles" id="rpTiles" style="grid-template-columns:repeat(4,1fr);margin-top:6px"></div>
+      <div class="tiles" id="rpTiles" style="grid-template-columns:repeat(5,1fr);margin-top:6px"></div>
+      <div id="rpAdv" style="margin-top:8px"></div>
       <p class="hint" id="rpNote" style="margin:8px 0 0"></p>
     </div>
     <div class="grid g3" style="margin-top:14px;align-items:start" id="dashTables"></div>
@@ -1322,14 +1323,21 @@ function renderRetained(){
   card.hidden=false;
   const curYM = new Date(Date.now()+5*3600e3).toISOString().slice(0,7);
   const P = m => m.pnl||{};
-  const profitBT = finMonths.reduce((a,m)=>a+(P(m).profitBeforeTax||0),0);   // прибыль до КПН нарастающим (проценты уже вычтены в части, которая проведена)
+  const profitBT = finMonths.reduce((a,m)=>a+(P(m).profitBeforeTax||0),0);   // прибыль до КПН нарастающим
   const kpnPosted = finMonths.reduce((a,m)=>a+(P(m).kpn||0),0);              // КПН, уже начисленный в 1С (7710)
   const cur = finMonths.find(m=>m.month===curYM) || null;
   const closed = finMonths.filter(m=>m.month<curYM && (P(m).revenue||0)>0).slice(-3);
   const avgInt = closed.length? closed.reduce((a,m)=>a+(P(m).interest||0),0)/closed.length : 0;
   const postedInt = cur? (P(cur).interest||0) : 0;
   const intGap = cur? Math.max(0, avgInt - postedInt) : 0;                    // прогноз недоначисленных % за текущий месяц
-  const adjProfit = profitBT - intGap;
+  // авансы поставщикам: за товар — не расход (станут себестоимостью при продаже); за услуги — расход, не проведённый без АВР
+  const advList = ((snapshots[0]||{}).data||{}).parties?.advOut || [];
+  const goodsSet = new Set(); for(const m of finMonths) for(const v of (m.goodsPurchByVendor||[])) goodsSet.add(v.name);
+  const buyMatch = name => { const nm2=name.toLowerCase(); return contracts.some(x=>x.type!=='sell'&&x.party&&(x.party.toLowerCase().includes(nm2.slice(0,12))||nm2.includes(x.party.toLowerCase().slice(0,12)))); };
+  const kindOf = name => (settings.advKind||{})[name] || ((goodsSet.has(name)||buyMatch(name))? 'goods' : 'service');
+  const adv = advList.filter(x=>x.amount>0.5).map(x=>({name:x.name, amount:x.amount, kind:kindOf(x.name), auto:!(settings.advKind||{})[x.name]}));
+  const svcAdv = adv.filter(x=>x.kind==='service').reduce((a,x)=>a+x.amount,0);
+  const adjProfit = profitBT - intGap - svcAdv;
   const rate = n(settings.kpn ?? 20)/100;
   const kpnTotal = Math.max(kpnPosted, Math.max(0, adjProfit)*rate);
   const kpnAdd = kpnTotal - kpnPosted;
@@ -1339,9 +1347,15 @@ function renderRetained(){
   $('rpTiles').innerHTML =
     tile('Прибыль до КПН (накопленно)', profitBT, 'сумма по месяцам из 1С') +
     tile('− проценты, не проведённые за '+(cur? mLabel(cur.month) : 'текущий мес.'), -intGap, cur? `прогноз ${fmt(avgInt)} − проведено ${fmt(postedInt)}` : 'текущего месяца в данных нет') +
+    tile('− авансы за услуги без АВР', -svcAdv, adv.length? `${adv.filter(x=>x.kind==='service').length} из ${adv.length} авансов; за товар не вычитаются` : 'авансов нет') +
     tile('− КПН '+Math.round(rate*100)+'% (прогноз)', -kpnTotal, kpnPosted>0? `в т.ч. уже начислено ${fmt(kpnPosted)}, доначислить ${fmt(kpnAdd)}` : 'в 1С ещё не начислен') +
     tile('Предел к выплате дивидендов', net, 'прибыль после КПН', net>0?'good':'bad');
-  $('rpNote').textContent = `Расчёт: прибыль до КПН по всем месяцам истории (${mLabel(finMonths[0].month)} – ${mLabel(finMonths[finMonths.length-1].month)}) − недоначисленные проценты текущего месяца (среднее за последние ${closed.length} закрытых мес. минус уже проведённое) − КПН по ставке ${Math.round(rate*100)}% (ставка меняется в «Настройках»). Не учитывает: нераспределённую прибыль до ${mLabel(finMonths[0].month)}, уже выплаченные дивиденды, прочие непроведённые расходы текущего месяца и ИПН 10% у источника при выплате дивидендов физлицам.`;
+  $('rpAdv').innerHTML = adv.length? `<details><summary class="hint" style="cursor:pointer">Авансы поставщикам (1710) — что считается услугой, а что товаром · нажмите «товар»/«услуга», чтобы переназначить</summary>
+    <table style="width:100%;font-size:12px;margin-top:6px"><thead><tr><th>Поставщик</th><th class="r">Аванс, ₸</th><th>Тип</th><th></th></tr></thead><tbody>
+    ${adv.sort((a,b)=>b.amount-a.amount).map(x=>`<tr><td>${esc(x.name)}</td><td class="r num">${fmt(x.amount)}</td><td>${x.kind==='goods'?'товар — не вычитается':'<span style="color:var(--warn)">услуга — вычитается</span>'}${x.auto?' <span class="hint">(авто)</span>':''}</td><td class="r"><button class="btn small ghost" data-advkind="${esc(x.name)}" data-to="${x.kind==='goods'?'service':'goods'}">→ ${x.kind==='goods'?'услуга':'товар'}</button></td></tr>`).join('')}
+    </tbody></table></details>` : '';
+  $('rpAdv').querySelectorAll('[data-advkind]').forEach(b=>{ b.onclick=async()=>{ settings.advKind=settings.advKind||{}; settings.advKind[b.dataset.advkind]=b.dataset.to; renderRetained(); await persistJournal('Тип аванса сохранён'); }; });
+  $('rpNote').textContent = `Расчёт: прибыль до КПН по всем месяцам истории (${mLabel(finMonths[0].month)} – ${mLabel(finMonths[finMonths.length-1].month)}) − недоначисленные проценты текущего месяца (среднее за последние ${closed.length} закрытых мес. минус уже проведённое) − авансы поставщикам УСЛУГ, не закрытые актами (авансы за товар не вычитаются: они станут себестоимостью только при продаже, вместе с выручкой) − КПН по ставке ${Math.round(rate*100)}% (ставка меняется в «Настройках»). Поставщик считается товарным, если по нему был приход товара (Дт 13xx) или есть договор закупа в кабинете; остальные — услуги. Не учитывает: нераспределённую прибыль до ${mLabel(finMonths[0].month)}, уже выплаченные дивиденды, прочие непроведённые расходы и ИПН 10% у источника при выплате дивидендов физлицам.`;
 }
 
 /* ===== курсы НБРК в шапке ===== */
